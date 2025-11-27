@@ -1,71 +1,102 @@
-const ffmpeg = require('fluent-ffmpeg');
-const fs = require('fs');
+const { spawn } = require('child_process');
 const path = require('path');
+const fs = require('fs').promises;
 
 class VideoConverter {
-    constructor() {
-        this.setupFFmpegPath();
-    }
+  constructor() {
+    this.activeProcesses = new Map();
+  }
 
-    setupFFmpegPath() {
-        if (process.env.FFMPEG_PATH) {
-            ffmpeg.setFfmpegPath(process.env.FFMPEG_PATH);
+  async convertVideo(inputPath, outputPath, options = {}) {
+    return new Promise(async (resolve, reject) => {
+      // Валидация входных параметров
+      if (!inputPath || !outputPath) {
+        return reject(new Error('Не указаны входной или выходной путь'));
+      }
+
+      try {
+        await fs.access(inputPath);
+      } catch (error) {
+        return reject(new Error(`Входной файл не существует: ${inputPath}`));
+      }
+
+      const defaultOptions = {
+        format: 'mp4',
+        crf: '23',
+        preset: 'medium',
+        audioCodec: 'aac',
+        videoCodec: 'libx264',
+        ...options
+      };
+
+      const args = [
+        '-i', inputPath,
+        '-c:v', defaultOptions.videoCodec,
+        '-preset', defaultOptions.preset,
+        '-crf', defaultOptions.crf,
+        '-c:a', defaultOptions.audioCodec,
+        '-movflags', '+faststart',
+        '-y', // Перезаписывать выходной файл
+        outputPath
+      ];
+
+      console.log(`Запуск конвертации: ffmpeg ${args.join(' ')}`);
+
+      const ffmpegProcess = spawn('ffmpeg', args);
+      const processId = Date.now().toString();
+
+      this.activeProcesses.set(processId, ffmpegProcess);
+
+      let stderrData = '';
+
+      ffmpegProcess.stderr.on('data', (data) => {
+        stderrData += data.toString();
+      });
+
+      ffmpegProcess.on('close', (code) => {
+        this.activeProcesses.delete(processId);
+
+        if (code === 0) {
+          console.log(`Конвертация завершена: ${outputPath}`);
+          resolve({ success: true, outputPath });
+        } else {
+          console.error(`Ошибка конвертации (код ${code}):`, stderrData);
+          reject(new Error(`FFmpeg ошибка: ${stderrData.slice(-200)}`));
         }
-    }
+      });
 
-    async convertWebmToMp4(inputPath, outputPath) {
-        return new Promise((resolve, reject) => {
-            ffmpeg(inputPath)
-                .output(outputPath)
-                .videoCodec('libx264')
-                .audioCodec('aac')
-                .outputOptions([
-                    '-preset fast',
-                    '-crf 23',
-                    '-movflags +faststart'
-                ])
-                .on('progress', (progress) => {
-                    console.log(`Processing: ${Math.round(progress.percent)}% done`);
-                })
-                .on('end', () => {
-                    console.log('Conversion finished');
-                    resolve(outputPath);
-                })
-                .on('error', (err) => {
-                    console.error('Conversion error:', err);
-                    reject(err);
-                })
-                .run();
-        });
-    }
+      ffmpegProcess.on('error', (error) => {
+        this.activeProcesses.delete(processId);
+        console.error('Ошибка запуска FFmpeg:', error);
+        reject(new Error(`Не удалось запустить FFmpeg: ${error.message}`));
+      });
 
-    async optimizeVideo(inputPath, outputPath, quality = 'medium') {
-        const qualitySettings = {
-            low: { videoBitrate: '500k', audioBitrate: '64k' },
-            medium: { videoBitrate: '1500k', audioBitrate: '128k' },
-            high: { videoBitrate: '2500k', audioBitrate: '192k' }
-        };
+      // Таймаут для процесса
+      setTimeout(() => {
+        if (this.activeProcesses.has(processId)) {
+          ffmpegProcess.kill('SIGTERM');
+          reject(new Error('Таймаут конвертации'));
+        }
+      }, 300000); // 5 минут таймаут
+    });
+  }
 
-        const settings = qualitySettings[quality] || qualitySettings.medium;
+  // Остановка всех процессов
+  stopAllProcesses() {
+    this.activeProcesses.forEach((process, id) => {
+      process.kill('SIGTERM');
+      console.log(`Остановлен процесс конвертации: ${id}`);
+    });
+    this.activeProcesses.clear();
+  }
 
-        return new Promise((resolve, reject) => {
-            ffmpeg(inputPath)
-                .output(outputPath)
-                .videoCodec('libx264')
-                .audioCodec('aac')
-                .videoBitrate(settings.videoBitrate)
-                .audioBitrate(settings.audioBitrate)
-                .outputOptions([
-                    '-preset fast',
-                    '-crf 23',
-                    '-movflags +faststart',
-                    '-max_muxing_queue_size 1024'
-                ])
-                .on('end', resolve)
-                .on('error', reject)
-                .run();
-        });
-    }
+  // Получение статуса
+  getStatus() {
+    return {
+      activeProcesses: this.activeProcesses.size,
+      memoryUsage: process.memoryUsage()
+    };
+  }
 }
 
 module.exports = VideoConverter;

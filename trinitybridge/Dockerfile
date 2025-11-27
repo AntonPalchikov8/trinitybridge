@@ -1,27 +1,32 @@
-FROM node:16-alpine
+FROM node:18-alpine
 
 WORKDIR /app
 
-# Устанавливаем системные зависимости
+# Установка зависимостей системы
 RUN apk add --no-cache \
     ffmpeg \
-    redis \
-    && rm -rf /var/cache/apk/*
+    curl
 
-# Копируем package.json и устанавливаем зависимости
+# Копирование package файлов
 COPY package*.json ./
+
+# Установка Node.js зависимостей
 RUN npm ci --only=production
 
-# Копируем исходный код
+# Копирование исходного кода
 COPY . .
 
-# Создаем пользователя для безопасности
-RUN addgroup -g 1001 -S nodejs
-RUN adduser -S nextjs -u 1001
-USER nextjs
+# Создание директорий для файлов
+RUN mkdir -p uploads converted
 
-# Открываем порт
+# Настройка прав
+RUN chown -R node:node /app
+USER node
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
+    CMD curl -f http://localhost:3000/health || exit 1
+
 EXPOSE 3000
 
-# Запускаем приложение
 CMD ["node", "server.js"]

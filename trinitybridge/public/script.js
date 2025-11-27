@@ -1,409 +1,812 @@
 class VideoConference {
     constructor() {
-        this.initializeRTCPeerConnection();
         this.localStream = null;
-        this.screenStream = null;
         this.remoteStreams = new Map();
-        this.recordedChunks = [];
+        this.peerConnections = new Map();
+        this.screenStream = null;
         this.mediaRecorder = null;
+        this.recordedChunks = [];
         this.isRecording = false;
-        this.socket = null;
-        this.peers = new Map();
-        this.roomId = null;
-        this.userName = '';
-        this.videoQuality = 'hd'; // hd, sd, low
-        this.bitrate = 2500000; // 2.5 Mbps
+        this.ws = null;
+        this.userId = null;
+        this.userName = 'Участник';
+        this.currentRoom = null;
+        this.roomName = '';
+        this.participants = new Map();
+        this.availableRooms = [];
 
-        this.initializeSocket();
+        // Новые переменные для управления медиа
+        this.isVideoEnabled = true;
+        this.isAudioEnabled = true;
+        this.localVideoTrack = null;
+        this.localAudioTrack = null;
+
+        this.initializeApp();
+    }
+
+    initializeApp() {
         this.setupEventListeners();
-        this.initializeUser();
+        this.connectWebSocket();
+        this.showLobby();
     }
 
-    initializeRTCPeerConnection() {
-        // Патчим RTCPeerConnection для работы с IP
-        const originalCreateOffer = RTCPeerConnection.prototype.createOffer;
-        RTCPeerConnection.prototype.createOffer = async function(options) {
-            const offer = await originalCreateOffer.call(this, options);
+    connectWebSocket() {
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsUrl = `${protocol}//${window.location.host}/ws`;
 
-            // Убираем ограничения для IP-адресов
-            offer.sdp = offer.sdp.replace(/a=ice-options:trickle\r\n/g, '');
-            offer.sdp = offer.sdp.replace(/a=extmap-allow-mixed\r\n/g, '');
-
-            return offer;
-        };
-    }
-
-    initializeSocket() {
-        // Подключаемся к серверу по IP
-        const serverUrl = window.location.origin.replace('https', 'wss').replace('http', 'ws');
-        this.socket = io(serverUrl, {
-            transports: ['websocket', 'polling'],
-            upgrade: true,
-            secure: window.location.protocol === 'https:',
-            // Разрешаем самоподписанные сертификаты
-            rejectUnauthorized: false
-        });
-
-    initializeUser() {
-        // Генерируем имя пользователя
-        this.userName = `User${Math.random().toString(36).substr(2, 6)}`;
-
-        // Запрашиваем комнату у сервера
-        this.createOrJoinRoom();
-    }
-
-    async createOrJoinRoom() {
-        const urlParams = new URLSearchParams(window.location.search);
-        this.roomId = urlParams.get('room') || 'default-room';
+        console.log('🔌 Подключение к WebSocket:', wsUrl);
 
         try {
-            // Создаем или присоединяемся к комнате
-            const response = await fetch('/api/rooms', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({
-                    maxParticipants: 50
-                })
-            });
+            this.ws = new WebSocket(wsUrl);
 
-            const data = await response.json();
-            this.roomId = data.roomId;
+            this.ws.onopen = () => {
+                console.log('✅ WebSocket соединение установлено');
+                this.updateConnectionStatus(true);
+                this.loadRoomsList();
+                this.showNotification('Соединение установлено', 'success');
+            };
 
-            // Обновляем URL
-            window.history.replaceState({}, '', `?room=${this.roomId}`);
+            this.ws.onmessage = (event) => {
+                try {
+                    const data = JSON.parse(event.data);
+                    console.log('📨 Получено сообщение:', data.type);
+                    this.handleWebSocketMessage(data);
+                } catch (error) {
+                    console.error('❌ Ошибка обработки сообщения:', error);
+                }
+            };
 
-            this.socket.emit('join-room', {
-                roomId: this.roomId,
-                userName: this.userName
-            });
+            this.ws.onclose = (event) => {
+                console.log('🔌 WebSocket соединение закрыто:', event.code, event.reason);
+                this.updateConnectionStatus(false);
+
+                if (event.code !== 1000) {
+                    this.showNotification('Переподключение через 5 сек...', 'info');
+                    setTimeout(() => this.connectWebSocket(), 5000);
+                }
+            };
+
+            this.ws.onerror = (error) => {
+                console.error('❌ WebSocket ошибка:', error);
+                this.updateConnectionStatus(false);
+            };
 
         } catch (error) {
-            console.error('Error creating room:', error);
-            // Используем roomId из URL
-            this.socket.emit('join-room', {
-                roomId: this.roomId,
-                userName: this.userName
-            });
+            console.error('❌ Ошибка создания WebSocket:', error);
+            this.showNotification('Ошибка подключения к серверу', 'error');
         }
     }
 
-    initializeSocket() {
-        this.socket = io({
-            transports: ['websocket', 'polling'],
-            upgrade: true
-        });
-
-        this.socket.on('connect', () => {
-            console.log('Connected to server');
-            this.updateUI();
-        });
-
-        this.socket.on('disconnect', () => {
-            console.log('Disconnected from server');
-            this.showReconnectMessage();
-        });
-
-        this.socket.on('ice-servers', (data) => {
-            this.iceServers = data.iceServers;
-        });
-
-        this.socket.on('room-participants', (data) => {
-            data.participants.forEach(participant => {
-                this.handleUserJoined(participant);
-            });
-        });
-
-        this.socket.on('user-joined', (data) => {
-            this.handleUserJoined(data);
-        });
-
-        this.socket.on('user-left', (data) => {
-            this.handleUserLeft(data.userId);
-        });
-
-        this.socket.on('new-message', (data) => {
-            this.displayMessage(data);
-        });
-
-        this.socket.on('user-screen-share-changed', (data) => {
-            this.updateUserScreenShareStatus(data);
-        });
-
-        this.socket.on('user-quality-changed', (data) => {
-            this.updateVideoQuality(data.userId, data.quality);
-        });
-
-        // WebRTC events
-        this.socket.on('offer', this.handleOffer.bind(this));
-        this.socket.on('answer', this.handleAnswer.bind(this));
-        this.socket.on('ice-candidate', this.handleIceCandidate.bind(this));
+    updateConnectionStatus(connected) {
+        const statusElement = document.getElementById('connectionStatus');
+        if (statusElement) {
+            statusElement.textContent = connected ? '✅ Соединение установлено' : '❌ Соединение отключено';
+            statusElement.style.color = connected ? 'green' : 'red';
+            statusElement.style.fontWeight = 'bold';
+        }
     }
 
-    async initializeMedia(constraints = null) {
+    handleWebSocketMessage(data) {
+        switch (data.type) {
+            case 'room-created':
+                this.showNotification(`Комната "${data.roomName}" создана! ID: ${data.roomId}`, 'success');
+                document.getElementById('roomIdInput').value = data.roomId;
+                break;
+
+            case 'room-joined':
+                this.currentRoom = data.roomId;
+                this.roomName = data.roomName;
+                this.userId = data.yourId;
+                data.participants.forEach(participant => {
+                    this.participants.set(participant.id, participant);
+                });
+                this.showConference();
+                this.updateRoomInfo();
+                this.updateParticipantsList();
+                this.addChatMessage('system', `Вы присоединились к комнате "${this.roomName}"`);
+                break;
+
+            case 'rooms-list':
+                this.availableRooms = data.rooms;
+                this.updateRoomsList();
+                break;
+
+            case 'user-joined':
+                this.participants.set(data.user.id, data.user);
+                this.updateParticipantsList();
+                this.addChatMessage('system', `Пользователь ${data.user.name} присоединился`);
+                if (this.localStream) {
+                    this.createPeerConnection(data.user.id);
+                }
+                break;
+
+            case 'user-left':
+                this.participants.delete(data.userId);
+                this.updateParticipantsList();
+                this.removeRemoteVideo(data.userId);
+                this.addChatMessage('system', `Пользователь покинул комнату`);
+                break;
+
+            case 'webrtc-offer':
+                this.handleOffer(data.senderId, data.offer);
+                break;
+
+            case 'webrtc-answer':
+                this.handleAnswer(data.senderId, data.answer);
+                break;
+
+            case 'ice-candidate':
+                this.handleIceCandidate(data.senderId, data.candidate);
+                break;
+
+            case 'chat-message':
+                this.addChatMessage(data.user.name, data.message);
+                break;
+
+            case 'media-state':
+                this.updateRemoteMediaState(data.userId, data.videoEnabled, data.audioEnabled);
+                break;
+
+            case 'error':
+                this.showNotification(data.message, 'error');
+                break;
+        }
+    }
+
+    setupEventListeners() {
+        // Кнопки лобби
+        document.getElementById('createRoomBtn').addEventListener('click', () => {
+            this.createRoom();
+        });
+
+        document.getElementById('joinRoomBtn').addEventListener('click', () => {
+            this.joinRoom();
+        });
+
+        document.getElementById('refreshRoomsBtn').addEventListener('click', () => {
+            this.loadRoomsList();
+        });
+
+        // Кнопки конференции
+        document.getElementById('startCall').addEventListener('click', () => {
+            this.startCall();
+        });
+
+        document.getElementById('toggleVideo').addEventListener('click', () => {
+            this.toggleVideo();
+        });
+
+        document.getElementById('toggleAudio').addEventListener('click', () => {
+            this.toggleAudio();
+        });
+
+        document.getElementById('shareScreen').addEventListener('click', () => {
+            this.shareScreen();
+        });
+
+        document.getElementById('stopScreen').addEventListener('click', () => {
+            this.stopScreenShare();
+        });
+
+        document.getElementById('startRecord').addEventListener('click', () => {
+            this.startRecording();
+        });
+
+        document.getElementById('stopRecord').addEventListener('click', () => {
+            this.stopRecording();
+        });
+
+        document.getElementById('downloadRecord').addEventListener('click', () => {
+            this.downloadRecording();
+        });
+
+        document.getElementById('leaveRoomBtn').addEventListener('click', () => {
+            this.leaveRoom();
+        });
+
+        document.getElementById('updateName').addEventListener('click', () => {
+            this.updateUserName();
+        });
+
+        document.getElementById('sendChat').addEventListener('click', () => {
+            this.sendChatMessage();
+        });
+
+        // Enter для чата
+        document.getElementById('chatInput').addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                this.sendChatMessage();
+            }
+        });
+
+        // Enter для ID комнаты
+        document.getElementById('roomIdInput').addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                this.joinRoom();
+            }
+        });
+
+        // Обработчик выхода из полноэкранного режима
+        document.addEventListener('fullscreenchange', () => {
+            this.updateFullscreenButtons();
+        });
+    }
+
+    showLobby() {
+        document.getElementById('lobbyView').style.display = 'block';
+        document.getElementById('conferenceView').style.display = 'none';
+        this.loadRoomsList();
+    }
+
+    showConference() {
+        document.getElementById('lobbyView').style.display = 'none';
+        document.getElementById('conferenceView').style.display = 'block';
+    }
+
+    createRoom() {
+        const roomName = document.getElementById('roomNameInput').value || `Комната ${Date.now()}`;
+        const userName = document.getElementById('userNameLobby').value || 'Участник';
+
+        if (!userName.trim()) {
+            this.showNotification('Введите ваше имя', 'error');
+            return;
+        }
+
+        this.userName = userName;
+
+        console.log('🎯 Создание комнаты:', { roomName, userName });
+
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+            this.ws.send(JSON.stringify({
+                type: 'create-room',
+                roomName: roomName,
+                userName: this.userName
+            }));
+        } else {
+            this.showNotification('Нет соединения с сервером', 'error');
+        }
+    }
+
+    joinRoom() {
+        const roomId = document.getElementById('roomIdInput').value.trim();
+        const userName = document.getElementById('userNameLobby').value || 'Участник';
+
+        if (!roomId) {
+            this.showNotification('Введите ID комнаты', 'error');
+            return;
+        }
+
+        if (!userName.trim()) {
+            this.showNotification('Введите ваше имя', 'error');
+            return;
+        }
+
+        this.userName = userName;
+
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+            this.ws.send(JSON.stringify({
+                type: 'join-room',
+                roomId: roomId,
+                userName: this.userName
+            }));
+        } else {
+            this.showNotification('Нет соединения с сервером', 'error');
+        }
+    }
+
+    joinRoomById(roomId) {
+        const userName = document.getElementById('userNameLobby').value || 'Участник';
+        this.userName = userName;
+
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+            this.ws.send(JSON.stringify({
+                type: 'join-room',
+                roomId: roomId,
+                userName: this.userName
+            }));
+        }
+    }
+
+    leaveRoom() {
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+            this.ws.send(JSON.stringify({
+                type: 'leave-room'
+            }));
+        }
+
+        // Очищаем состояние
+        this.stopAllMedia();
+        this.participants.clear();
+        this.remoteStreams.clear();
+        this.peerConnections.clear();
+        this.currentRoom = null;
+
+        this.showLobby();
+        this.addChatMessage('system', 'Вы вышли из комнаты');
+    }
+
+    loadRoomsList() {
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+            this.ws.send(JSON.stringify({
+                type: 'list-rooms'
+            }));
+        }
+    }
+
+    updateRoomsList() {
+        const roomsList = document.getElementById('roomsList');
+        roomsList.innerHTML = '';
+
+        if (this.availableRooms.length === 0) {
+            roomsList.innerHTML = '<div class="no-rooms">Нет активных комнат</div>';
+            return;
+        }
+
+        this.availableRooms.forEach(room => {
+            const roomElement = document.createElement('div');
+            roomElement.className = 'room-item';
+            roomElement.innerHTML = `
+                <div class="room-info">
+                    <strong>${room.name}</strong>
+                    <span class="room-id">ID: ${room.id}</span>
+                    <div class="room-meta">
+                        <span>👥 ${room.participants} участников</span>
+                        <span>👑 ${room.creator}</span>
+                    </div>
+                </div>
+                <button class="btn btn-primary btn-sm" onclick="videoConference.joinRoomById('${room.id}')">
+                    Присоединиться
+                </button>
+            `;
+            roomsList.appendChild(roomElement);
+        });
+    }
+
+    updateRoomInfo() {
+        document.getElementById('currentRoomName').textContent = this.roomName;
+        document.getElementById('currentRoomId').textContent = this.currentRoom;
+        document.getElementById('userName').value = this.userName;
+    }
+
+    async startCall() {
         try {
-            const defaultConstraints = {
+            // Получаем доступ к камере и микрофону
+            this.localStream = await navigator.mediaDevices.getUserMedia({
                 video: {
                     width: { ideal: 1280 },
                     height: { ideal: 720 },
-                    frameRate: { ideal: 30 },
-                    bitrate: this.bitrate
+                    frameRate: { ideal: 30 }
                 },
                 audio: {
                     echoCancellation: true,
                     noiseSuppression: true,
                     autoGainControl: true
                 }
-            };
+            });
 
-            this.localStream = await navigator.mediaDevices.getUserMedia(
-                constraints || defaultConstraints
-            );
+            // Сохраняем отдельные треки для управления
+            this.localVideoTrack = this.localStream.getVideoTracks()[0];
+            this.localAudioTrack = this.localStream.getAudioTracks()[0];
 
-            document.getElementById('localVideo').srcObject = this.localStream;
-            this.updateUI();
+            // Показываем локальное видео
+            this.displayLocalVideo();
+
+            // Создаем PeerConnection для всех участников
+            this.participants.forEach((participant, userId) => {
+                if (userId !== this.userId) {
+                    this.createPeerConnection(userId);
+                }
+            });
+
+            // Обновляем UI кнопок
+            this.updateMediaControls();
+
+            this.addChatMessage('system', 'Видеозвонок начат');
 
         } catch (error) {
-            console.error('Error accessing media devices:', error);
-            this.showError('Не удалось получить доступ к камере и микрофону');
+            console.error('Ошибка доступа к медиаустройствам:', error);
+            this.showNotification('Не удалось получить доступ к камере и микрофону', 'error');
         }
     }
 
-    async changeVideoQuality(quality) {
-        this.videoQuality = quality;
+    displayLocalVideo() {
+        const localVideo = document.getElementById('localVideo');
+        localVideo.srcObject = this.localStream;
 
-        const constraints = {
-            low: {
-                video: { width: 320, height: 240, frameRate: 15, bitrate: 500000 },
-                audio: true
-            },
-            sd: {
-                video: { width: 640, height: 480, frameRate: 24, bitrate: 1000000 },
-                audio: true
-            },
-            hd: {
-                video: { width: 1280, height: 720, frameRate: 30, bitrate: 2500000 },
-                audio: true
-            }
-        };
-
-        if (this.localStream) {
-            this.localStream.getTracks().forEach(track => track.stop());
-        }
-
-        await this.initializeMedia(constraints[quality]);
-
-        // Обновляем качество для всех пиров
-        for (const [peerId, peer] of this.peers) {
-            const videoSender = peer.getSenders().find(s =>
-                s.track && s.track.kind === 'video'
-            );
-            if (videoSender && this.localStream) {
-                const videoTrack = this.localStream.getVideoTracks()[0];
-                await videoSender.replaceTrack(videoTrack);
-
-                // Обновляем параметры битрейта
-                const parameters = videoSender.getParameters();
-                if (!parameters.encodings) {
-                    parameters.encodings = [{}];
-                }
-                parameters.encodings[0].maxBitrate = constraints[quality].video.bitrate;
-                await videoSender.setParameters(parameters);
-            }
-        }
-
-        this.socket.emit('change-video-quality', { quality });
+        // Добавляем индикаторы состояния
+        this.updateVideoIndicator();
+        this.updateAudioIndicator();
     }
 
-    async shareScreen() {
-        try {
-            const displayMediaOptions = {
-                video: {
-                    cursor: 'always',
-                    displaySurface: 'window',
-                    logicalSurface: true,
-                    width: 1920,
-                    height: 1080,
-                    frameRate: 30,
-                    bitrate: 4000000 // 4 Mbps для экрана
-                },
-                audio: {
-                    echoCancellation: false,
-                    noiseSuppression: false,
-                    autoGainControl: false,
-                    sampleRate: 48000,
-                    channelCount: 2
-                }
-            };
+    // Управление видео
+    toggleVideo() {
+        if (!this.localVideoTrack) {
+            this.showNotification('Сначала начните видеозвонок', 'error');
+            return;
+        }
 
-            this.screenStream = await navigator.mediaDevices.getDisplayMedia(displayMediaOptions);
+        this.isVideoEnabled = !this.isVideoEnabled;
+        this.localVideoTrack.enabled = this.isVideoEnabled;
 
-            // Обработка остановки sharing через браузер
-            this.screenStream.getVideoTracks()[0].onended = () => {
-                this.stopScreenShare();
-            };
+        // Обновляем UI
+        this.updateVideoIndicator();
+        this.updateMediaControls();
 
-            document.getElementById('localVideo').srcObject = this.screenStream;
+        // Уведомляем других участников
+        this.broadcastMediaState();
 
-            // Заменяем видеотрек у всех пиров
-            for (const [peerId, peer] of this.peers) {
-                const videoTrack = this.screenStream.getVideoTracks()[0];
-                const sender = peer.getSenders().find(s =>
-                    s.track && s.track.kind === 'video'
-                );
-                if (sender) {
-                    await sender.replaceTrack(videoTrack);
+        this.showNotification(
+            this.isVideoEnabled ? 'Камера включена' : 'Камера выключена',
+            'info'
+        );
+    }
 
-                    // Увеличиваем битрейт для screen sharing
-                    const parameters = sender.getParameters();
-                    if (!parameters.encodings) {
-                        parameters.encodings = [{}];
-                    }
-                    parameters.encodings[0].maxBitrate = 4000000;
-                    await sender.setParameters(parameters);
-                }
-            }
+    // Управление аудио
+    toggleAudio() {
+        if (!this.localAudioTrack) {
+            this.showNotification('Сначала начните видеозвонок', 'error');
+            return;
+        }
 
-            this.socket.emit('toggle-screen-share', { isSharing: true });
-            this.updateUI();
+        this.isAudioEnabled = !this.isAudioEnabled;
+        this.localAudioTrack.enabled = this.isAudioEnabled;
 
-        } catch (error) {
-            console.error('Error sharing screen:', error);
-            this.showError('Не удалось начать демонстрацию экрана');
+        // Обновляем UI
+        this.updateAudioIndicator();
+        this.updateMediaControls();
+
+        // Уведомляем других участников
+        this.broadcastMediaState();
+
+        this.showNotification(
+            this.isAudioEnabled ? 'Микрофон включен' : 'Микрофон выключен',
+            'info'
+        );
+    }
+
+    // Обновление индикаторов на видео
+    updateVideoIndicator() {
+        const videoIndicator = document.getElementById('videoIndicator') || this.createVideoIndicator();
+
+        if (this.isVideoEnabled) {
+            videoIndicator.style.display = 'none';
+        } else {
+            videoIndicator.style.display = 'flex';
+            videoIndicator.innerHTML = '📷 Выкл';
         }
     }
 
-    async createPeerConnection(userId) {
-        const configuration = {
-            iceServers: this.iceServers || [
+    updateAudioIndicator() {
+        const audioIndicator = document.getElementById('audioIndicator') || this.createAudioIndicator();
+
+        if (this.isAudioEnabled) {
+            audioIndicator.style.display = 'none';
+        } else {
+            audioIndicator.style.display = 'flex';
+            audioIndicator.innerHTML = '🎤 Выкл';
+        }
+    }
+
+    createVideoIndicator() {
+        const localVideoContainer = document.querySelector('.video-wrapper');
+        const indicator = document.createElement('div');
+        indicator.id = 'videoIndicator';
+        indicator.className = 'media-indicator video-indicator';
+        localVideoContainer.appendChild(indicator);
+        return indicator;
+    }
+
+    createAudioIndicator() {
+        const localVideoContainer = document.querySelector('.video-wrapper');
+        const indicator = document.createElement('div');
+        indicator.id = 'audioIndicator';
+        indicator.className = 'media-indicator audio-indicator';
+        localVideoContainer.appendChild(indicator);
+        return indicator;
+    }
+
+    // Обновление кнопок управления
+    updateMediaControls() {
+        const videoBtn = document.getElementById('toggleVideo');
+        const audioBtn = document.getElementById('toggleAudio');
+
+        if (videoBtn) {
+            videoBtn.innerHTML = this.isVideoEnabled ? '📷 Выкл' : '📷 Вкл';
+            videoBtn.className = this.isVideoEnabled ? 'btn btn-warning' : 'btn btn-success';
+        }
+
+        if (audioBtn) {
+            audioBtn.innerHTML = this.isAudioEnabled ? '🎤 Выкл' : '🎤 Вкл';
+            audioBtn.className = this.isAudioEnabled ? 'btn btn-warning' : 'btn btn-success';
+        }
+    }
+
+    // Рассылка состояния медиа другим участникам
+    broadcastMediaState() {
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+            this.ws.send(JSON.stringify({
+                type: 'media-state',
+                videoEnabled: this.isVideoEnabled,
+                audioEnabled: this.isAudioEnabled,
+                userId: this.userId
+            }));
+        }
+    }
+
+    // Полноэкранный режим
+    toggleFullscreen(videoElement) {
+        if (!document.fullscreenElement) {
+            if (videoElement.requestFullscreen) {
+                videoElement.requestFullscreen();
+            } else if (videoElement.webkitRequestFullscreen) {
+                videoElement.webkitRequestFullscreen();
+            } else if (videoElement.msRequestFullscreen) {
+                videoElement.msRequestFullscreen();
+            }
+        } else {
+            if (document.exitFullscreen) {
+                document.exitFullscreen();
+            } else if (document.webkitExitFullscreen) {
+                document.webkitExitFullscreen();
+            } else if (document.msExitFullscreen) {
+                document.msExitFullscreen();
+            }
+        }
+    }
+
+    updateFullscreenButtons() {
+        const fullscreenBtns = document.querySelectorAll('.fullscreen-btn');
+        fullscreenBtns.forEach(btn => {
+            btn.innerHTML = document.fullscreenElement ? '⛷' : '⛶';
+        });
+    }
+
+    // Отображение удаленного видео с кнопками управления
+    displayRemoteVideo(userId, stream) {
+        let remoteVideoContainer = document.getElementById(`remoteVideo-${userId}`);
+
+        if (!remoteVideoContainer) {
+            remoteVideoContainer = document.createElement('div');
+            remoteVideoContainer.id = `remoteVideo-${userId}`;
+            remoteVideoContainer.className = 'video-wrapper remote-video-wrapper';
+
+            const remoteVideo = document.createElement('video');
+            remoteVideo.className = 'remote-video';
+            remoteVideo.autoplay = true;
+            remoteVideo.playsInline = true;
+
+            // Добавляем кнопку полноэкранного режима
+            const fullscreenBtn = document.createElement('button');
+            fullscreenBtn.className = 'fullscreen-btn';
+            fullscreenBtn.innerHTML = '⛶';
+            fullscreenBtn.title = 'Полноэкранный режим';
+            fullscreenBtn.onclick = () => this.toggleFullscreen(remoteVideo);
+
+            // Добавляем имя пользователя
+            const userName = document.createElement('div');
+            userName.className = 'remote-user-name';
+            const participant = this.participants.get(userId);
+            userName.textContent = participant ? participant.name : 'Участник';
+
+            // Индикаторы состояния медиа
+            const remoteVideoIndicator = document.createElement('div');
+            remoteVideoIndicator.className = 'media-indicator remote-video-indicator';
+            remoteVideoIndicator.innerHTML = '📷 Выкл';
+            remoteVideoIndicator.style.display = 'none';
+
+            const remoteAudioIndicator = document.createElement('div');
+            remoteAudioIndicator.className = 'media-indicator remote-audio-indicator';
+            remoteAudioIndicator.innerHTML = '🎤 Выкл';
+            remoteAudioIndicator.style.display = 'none';
+
+            remoteVideoContainer.appendChild(remoteVideo);
+            remoteVideoContainer.appendChild(userName);
+            remoteVideoContainer.appendChild(fullscreenBtn);
+            remoteVideoContainer.appendChild(remoteVideoIndicator);
+            remoteVideoContainer.appendChild(remoteAudioIndicator);
+
+            const remoteVideosContainer = document.getElementById('remoteVideos');
+            remoteVideosContainer.appendChild(remoteVideoContainer);
+        }
+
+        const remoteVideo = remoteVideoContainer.querySelector('video');
+        remoteVideo.srcObject = stream;
+
+        // Обновляем имя пользователя
+        const participant = this.participants.get(userId);
+        const userName = remoteVideoContainer.querySelector('.remote-user-name');
+        if (participant && userName) {
+            userName.textContent = participant.name;
+        }
+    }
+
+    // Обновление состояния медиа удаленного пользователя
+    updateRemoteMediaState(userId, videoEnabled, audioEnabled) {
+        const remoteVideoContainer = document.getElementById(`remoteVideo-${userId}`);
+        if (!remoteVideoContainer) return;
+
+        const videoIndicator = remoteVideoContainer.querySelector('.remote-video-indicator');
+        const audioIndicator = remoteVideoContainer.querySelector('.remote-audio-indicator');
+
+        if (videoIndicator) {
+            videoIndicator.style.display = videoEnabled ? 'none' : 'flex';
+        }
+
+        if (audioIndicator) {
+            audioIndicator.style.display = audioEnabled ? 'none' : 'flex';
+        }
+    }
+
+    createPeerConnection(targetUserId) {
+        if (this.peerConnections.has(targetUserId)) return;
+
+        const peerConnection = new RTCPeerConnection({
+            iceServers: [
                 { urls: 'stun:stun.l.google.com:19302' },
                 { urls: 'stun:stun1.l.google.com:19302' }
-            ],
-            sdpSemantics: 'unified-plan',
-            bundlePolicy: 'max-bundle',
-            rtcpMuxPolicy: 'require'
-        };
-
-        const peerConnection = new RTCPeerConnection(configuration);
+            ]
+        });
 
         // Добавляем локальные треки
         if (this.localStream) {
             this.localStream.getTracks().forEach(track => {
-                const sender = peerConnection.addTrack(track, this.localStream);
-
-                // Настраиваем битрейт для видео
-                if (track.kind === 'video') {
-                    const parameters = sender.getParameters();
-                    if (!parameters.encodings) {
-                        parameters.encodings = [{}];
-                    }
-                    parameters.encodings[0].maxBitrate = this.bitrate;
-                    sender.setParameters(parameters);
-                }
+                peerConnection.addTrack(track, this.localStream);
             });
         }
 
         // Обработка удаленных потоков
         peerConnection.ontrack = (event) => {
-            const [remoteStream] = event.streams;
-            this.addRemoteVideo(userId, remoteStream);
+            const remoteStream = event.streams[0];
+            this.remoteStreams.set(targetUserId, remoteStream);
+            this.displayRemoteVideo(targetUserId, remoteStream);
         };
 
-        // ICE кандидаты
+        // Генерация ICE кандидатов
         peerConnection.onicecandidate = (event) => {
-            if (event.candidate) {
-                this.socket.emit('ice-candidate', {
-                    target: userId,
+            if (event.candidate && this.ws && this.ws.readyState === WebSocket.OPEN) {
+                this.ws.send(JSON.stringify({
+                    type: 'ice-candidate',
+                    targetUserId: targetUserId,
                     candidate: event.candidate
-                });
+                }));
             }
         };
 
-        peerConnection.onconnectionstatechange = () => {
-            console.log(`Connection state with ${userId}: ${peerConnection.connectionState}`);
+        this.peerConnections.set(targetUserId, peerConnection);
 
-            if (peerConnection.connectionState === 'connected') {
-                this.updateConnectionStatus(userId, 'connected');
-            } else if (peerConnection.connectionState === 'disconnected') {
-                this.updateConnectionStatus(userId, 'disconnected');
-            }
-        };
-
-        this.peers.set(userId, peerConnection);
-        return peerConnection;
-    }
-
-    // Добавляем методы для чата
-    sendMessage(message) {
-        if (message.trim()) {
-            this.socket.emit('send-message', { message });
-            this.displayMessage({
-                userId: this.socket.id,
-                userData: { name: this.userName },
-                message: message,
-                timestamp: new Date()
-            });
+        // Если у нас есть локальный стрим, создаем offer
+        if (this.localStream) {
+            this.createOffer(targetUserId);
         }
     }
 
-    displayMessage(data) {
-        const chatMessages = document.getElementById('chatMessages');
-        const messageElement = document.createElement('div');
-        messageElement.className = `message ${data.userId === this.socket.id ? 'own-message' : 'other-message'}`;
-
-        const time = new Date(data.timestamp).toLocaleTimeString();
-        messageElement.innerHTML = `
-            <div class="message-sender">${data.userData.name}</div>
-            <div class="message-text">${this.escapeHtml(data.message)}</div>
-            <div class="message-time">${time}</div>
-        `;
-
-        chatMessages.appendChild(messageElement);
-        chatMessages.scrollTop = chatMessages.scrollHeight;
-    }
-
-    escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
-    }
-
-    // Обновленный метод записи с поддержкой MP4
-    async startRecording() {
+    async createOffer(targetUserId) {
         try {
-            const stream = this.screenStream || this.localStream;
-            if (!stream) {
-                this.showError('Сначала начните звонок или поделитесь экраном');
-                return;
+            const peerConnection = this.peerConnections.get(targetUserId);
+            const offer = await peerConnection.createOffer();
+            await peerConnection.setLocalDescription(offer);
+
+            if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+                this.ws.send(JSON.stringify({
+                    type: 'webrtc-offer',
+                    targetUserId: targetUserId,
+                    offer: offer
+                }));
             }
+        } catch (error) {
+            console.error('Ошибка создания offer:', error);
+        }
+    }
 
-            this.recordedChunks = [];
+    async handleOffer(senderId, offer) {
+        this.createPeerConnection(senderId);
+        const peerConnection = this.peerConnections.get(senderId);
 
-            // Пробуем разные MIME types для лучшей совместимости
-            const mimeTypes = [
-                'video/webm;codecs=vp9,opus',
-                'video/webm;codecs=vp8,opus',
-                'video/webm;codecs=h264,opus',
-                'video/mp4;codecs=h264,aac'
-            ];
+        try {
+            await peerConnection.setRemoteDescription(offer);
+            const answer = await peerConnection.createAnswer();
+            await peerConnection.setLocalDescription(answer);
 
-            let supportedType = '';
-            for (const mimeType of mimeTypes) {
-                if (MediaRecorder.isTypeSupported(mimeType)) {
-                    supportedType = mimeType;
-                    break;
-                }
+            if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+                this.ws.send(JSON.stringify({
+                    type: 'webrtc-answer',
+                    targetUserId: senderId,
+                    answer: answer
+                }));
             }
+        } catch (error) {
+            console.error('Ошибка обработки offer:', error);
+        }
+    }
 
-            if (!supportedType) {
-                supportedType = 'video/webm';
-            }
+    async handleAnswer(senderId, answer) {
+        const peerConnection = this.peerConnections.get(senderId);
+        if (peerConnection) {
+            await peerConnection.setRemoteDescription(answer);
+        }
+    }
 
-            this.mediaRecorder = new MediaRecorder(stream, {
-                mimeType: supportedType,
-                videoBitsPerSecond: 2500000
+    async handleIceCandidate(senderId, candidate) {
+        const peerConnection = this.peerConnections.get(senderId);
+        if (peerConnection) {
+            await peerConnection.addIceCandidate(candidate);
+        }
+    }
+
+    removeRemoteVideo(userId) {
+        const remoteVideo = document.getElementById(`remoteVideo-${userId}`);
+        if (remoteVideo) {
+            remoteVideo.remove();
+        }
+        this.remoteStreams.delete(userId);
+
+        const peerConnection = this.peerConnections.get(userId);
+        if (peerConnection) {
+            peerConnection.close();
+        }
+        this.peerConnections.delete(userId);
+    }
+
+    async shareScreen() {
+        try {
+            this.screenStream = await navigator.mediaDevices.getDisplayMedia({
+                video: true,
+                audio: true
             });
+
+            // Заменяем видео трек на всех PeerConnection
+            const videoTrack = this.screenStream.getVideoTracks()[0];
+            this.peerConnections.forEach((pc, userId) => {
+                const sender = pc.getSenders().find(s =>
+                    s.track && s.track.kind === 'video'
+                );
+                if (sender) {
+                    sender.replaceTrack(videoTrack);
+                }
+            });
+
+            // Обновляем локальное видео
+            const localVideo = document.getElementById('localVideo');
+            const currentStream = new MediaStream([
+                videoTrack,
+                ...this.localStream.getAudioTracks()
+            ]);
+            localVideo.srcObject = currentStream;
+
+            this.addChatMessage('system', 'Демонстрация экрана начата');
+
+        } catch (error) {
+            console.error('Ошибка демонстрации экрана:', error);
+        }
+    }
+
+    async stopScreenShare() {
+        if (this.screenStream) {
+            this.screenStream.getTracks().forEach(track => track.stop());
+            this.screenStream = null;
+
+            // Возвращаем камеру
+            const videoTrack = this.localStream.getVideoTracks()[0];
+            this.peerConnections.forEach((pc, userId) => {
+                const sender = pc.getSenders().find(s =>
+                    s.track && s.track.kind === 'video'
+                );
+                if (sender) {
+                    sender.replaceTrack(videoTrack);
+                }
+            });
+
+            const localVideo = document.getElementById('localVideo');
+            localVideo.srcObject = this.localStream;
+
+            this.addChatMessage('system', 'Демонстрация экрана остановлена');
+        }
+    }
+
+    startRecording() {
+        if (this.localStream && !this.isRecording) {
+            this.recordedChunks = [];
+            this.mediaRecorder = new MediaRecorder(this.localStream);
 
             this.mediaRecorder.ondataavailable = (event) => {
                 if (event.data.size > 0) {
@@ -411,82 +814,296 @@ class VideoConference {
                 }
             };
 
-            this.mediaRecorder.onstop = () => {
-                this.downloadRecording();
-            };
-
-            this.mediaRecorder.start(1000); // Собираем данные каждую секунду
+            this.mediaRecorder.start();
             this.isRecording = true;
-            this.updateUI();
+            this.addChatMessage('system', 'Запись начата');
+        }
+    }
 
-        } catch (error) {
-            console.error('Error starting recording:', error);
-            this.showError('Не удалось начать запись');
+    stopRecording() {
+        if (this.mediaRecorder && this.isRecording) {
+            this.mediaRecorder.stop();
+            this.isRecording = false;
+            this.addChatMessage('system', 'Запись остановлена');
         }
     }
 
     downloadRecording() {
-        if (this.recordedChunks.length === 0) {
-            this.showError('Нет записанного видео');
-            return;
+        if (this.recordedChunks.length > 0) {
+            const blob = new Blob(this.recordedChunks, { type: 'video/webm' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `record-${new Date().toISOString()}.webm`;
+            a.click();
+            URL.revokeObjectURL(url);
         }
+    }
 
-        const blob = new Blob(this.recordedChunks, {
-            type: this.mediaRecorder.mimeType
+    updateVideoQuality(hd) {
+        console.log('HD качество:', hd);
+    }
+
+    updateUserName() {
+        const newName = document.getElementById('userName').value || 'Участник';
+        if (newName !== this.userName) {
+            this.userName = newName;
+            this.addChatMessage('system', `Имя изменено на: ${this.userName}`);
+        }
+    }
+
+    sendChatMessage() {
+        const chatInput = document.getElementById('chatInput');
+        const message = chatInput.value.trim();
+
+        if (message && this.ws && this.ws.readyState === WebSocket.OPEN) {
+            this.ws.send(JSON.stringify({
+                type: 'chat-message',
+                message: message
+            }));
+
+            chatInput.value = '';
+        }
+    }
+
+    addChatMessage(sender, message) {
+        const chatMessages = document.getElementById('chatMessages');
+        const messageElement = document.createElement('div');
+        messageElement.className = 'chat-message';
+
+        const timestamp = new Date().toLocaleTimeString();
+        messageElement.innerHTML = `
+            <strong>${sender}:</strong> ${message}
+            <span class="timestamp">${timestamp}</span>
+        `;
+
+        chatMessages.appendChild(messageElement);
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+    }
+
+    updateParticipantsList() {
+        const participantsList = document.getElementById('participantsList');
+        participantsList.innerHTML = '';
+
+        this.participants.forEach(participant => {
+            const participantElement = document.createElement('div');
+            participantElement.className = 'participant';
+            participantElement.textContent = participant.name;
+            participantsList.appendChild(participantElement);
         });
 
-        const url = URL.createObjectURL(blob);
-        const extension = this.mediaRecorder.mimeType.includes('mp4') ? 'mp4' : 'webm';
-
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `conference-${new Date().toISOString()}.${extension}`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-
-        this.isRecording = false;
-        this.updateUI();
+        // Обновляем счетчик участников
+        const participantsCount = document.querySelector('.participants-count');
+        if (participantsCount) {
+            participantsCount.textContent = this.participants.size;
+        }
     }
 
-    // Вспомогательные методы UI
-    updateUI() {
-        const isConnected = this.socket && this.socket.connected;
-        const hasLocalStream = !!this.localStream;
-        const isScreenSharing = !!this.screenStream;
+    stopAllMedia() {
+        if (this.localStream) {
+            this.localStream.getTracks().forEach(track => track.stop());
+            this.localStream = null;
+        }
+        if (this.screenStream) {
+            this.screenStream.getTracks().forEach(track => track.stop());
+            this.screenStream = null;
+        }
+        this.peerConnections.forEach(pc => pc.close());
+        this.peerConnections.clear();
+        this.remoteStreams.clear();
 
-        document.getElementById('connectionStatus').textContent =
-            isConnected ? 'Подключено' : 'Отключено';
-        document.getElementById('connectionStatus').className =
-            `status ${isConnected ? 'connected' : 'disconnected'}`;
+        this.localVideoTrack = null;
+        this.localAudioTrack = null;
+        this.isVideoEnabled = true;
+        this.isAudioEnabled = true;
 
-        document.getElementById('shareScreen').style.display =
-            isScreenSharing ? 'none' : 'inline-block';
-        document.getElementById('stopScreen').style.display =
-            isScreenSharing ? 'inline-block' : 'none';
+        // Очищаем видео элементы
+        document.getElementById('localVideo').srcObject = null;
+        document.getElementById('remoteVideos').innerHTML = '';
 
-        document.getElementById('startRecording').style.display =
-            this.isRecording ? 'none' : 'inline-block';
-        document.getElementById('stopRecording').style.display =
-            this.isRecording ? 'inline-block' : 'none';
-        document.getElementById('downloadRecording').style.display =
-            this.recordedChunks.length > 0 && !this.isRecording ? 'inline-block' : 'none';
+        // Сбрасываем кнопки
+        this.updateMediaControls();
     }
 
-    showError(message) {
-        // Реализация показа ошибок
-        console.error(message);
-        alert(message);
+    showNotification(message, type = 'info') {
+        const notification = document.createElement('div');
+        notification.className = `notification ${type}`;
+        notification.innerHTML = `
+            <div class="notification-content">
+                <span class="notification-icon">${this.getNotificationIcon(type)}</span>
+                <span class="notification-text">${message}</span>
+            </div>
+        `;
+
+        notification.style.cssText = `
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            padding: 15px 20px;
+            background: ${this.getNotificationColor(type)};
+            color: white;
+            border-radius: 10px;
+            z-index: 10000;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.2);
+            animation: slideInRight 0.3s ease;
+            max-width: 400px;
+            font-weight: 500;
+        `;
+
+        document.body.appendChild(notification);
+
+        setTimeout(() => {
+            notification.style.animation = 'slideOutRight 0.3s ease';
+            setTimeout(() => {
+                if (notification.parentNode) {
+                    notification.parentNode.removeChild(notification);
+                }
+            }, 300);
+        }, 4000);
     }
 
-    showReconnectMessage() {
-        // Реализация показа сообщения о переподключении
-        console.log('Attempting to reconnect...');
+    getNotificationIcon(type) {
+        switch (type) {
+            case 'success': return '✅';
+            case 'error': return '❌';
+            case 'info': return 'ℹ️';
+            default: return '💡';
+        }
+    }
+
+    getNotificationColor(type) {
+        switch (type) {
+            case 'success': return '#27ae60';
+            case 'error': return '#e74c3c';
+            case 'info': return '#3498db';
+            default: return '#95a5a6';
+        }
     }
 }
 
-// Инициализация при загрузке страницы
+// Добавляем CSS анимации для уведомлений
+const style = document.createElement('style');
+style.textContent = `
+    @keyframes slideInRight {
+        from {
+            transform: translateX(100%);
+            opacity: 0;
+        }
+        to {
+            transform: translateX(0);
+            opacity: 1;
+        }
+    }
+
+    @keyframes slideOutRight {
+        from {
+            transform: translateX(0);
+            opacity: 1;
+        }
+        to {
+            transform: translateX(100%);
+            opacity: 0;
+        }
+    }
+
+    .notification-content {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+
+    /* Индикаторы состояния медиа */
+    .media-indicator {
+        position: absolute;
+        background: rgba(0, 0, 0, 0.7);
+        color: white;
+        padding: 5px 10px;
+        border-radius: 15px;
+        font-size: 12px;
+        font-weight: bold;
+        z-index: 10;
+        display: flex;
+        align-items: center;
+        gap: 5px;
+    }
+
+    .video-indicator {
+        top: 10px;
+        left: 10px;
+    }
+
+    .audio-indicator {
+        top: 10px;
+        right: 10px;
+    }
+
+    .remote-video-indicator {
+        top: 40px;
+        left: 10px;
+    }
+
+    .remote-audio-indicator {
+        top: 40px;
+        right: 10px;
+    }
+
+    /* Кнопка полноэкранного режима */
+    .fullscreen-btn {
+        position: absolute;
+        bottom: 10px;
+        right: 10px;
+        background: rgba(0, 0, 0, 0.7);
+        color: white;
+        border: none;
+        border-radius: 5px;
+        padding: 8px 12px;
+        cursor: pointer;
+        z-index: 10;
+        font-size: 16px;
+        transition: all 0.3s ease;
+    }
+
+    .fullscreen-btn:hover {
+        background: rgba(0, 0, 0, 0.9);
+        transform: scale(1.1);
+    }
+
+    /* Имя пользователя на видео */
+    .remote-user-name {
+        position: absolute;
+        bottom: 10px;
+        left: 10px;
+        background: rgba(0, 0, 0, 0.7);
+        color: white;
+        padding: 5px 10px;
+        border-radius: 15px;
+        font-size: 12px;
+        font-weight: bold;
+        z-index: 10;
+    }
+
+    /* Стили для полноэкранного режима */
+    video:fullscreen {
+        width: 100vw;
+        height: 100vh;
+        object-fit: contain;
+    }
+
+    .video-wrapper:fullscreen {
+        background: black;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .video-wrapper:fullscreen video {
+        max-width: 100%;
+        max-height: 100%;
+    }
+`;
+document.head.appendChild(style);
+
+// Инициализация приложения когда DOM загружен
 document.addEventListener('DOMContentLoaded', () => {
     window.videoConference = new VideoConference();
 });

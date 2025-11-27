@@ -4,86 +4,883 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Video Conference Pro</title>
-    <link rel="stylesheet" href="style.css">
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 20px;
+            box-shadow: 0 25px 50px rgba(0,0,0,0.15);
+            overflow: hidden;
+            backdrop-filter: blur(10px);
+        }
+
+        /* Лобби стили */
+        .lobby-section {
+            padding: 50px 30px;
+            background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
+            min-height: 80vh;
+        }
+
+        .lobby-container {
+            max-width: 1000px;
+            margin: 0 auto;
+        }
+
+        .lobby-header {
+            text-align: center;
+            margin-bottom: 50px;
+        }
+
+        .lobby-header h2 {
+            font-size: 3em;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+            margin-bottom: 10px;
+            font-weight: 700;
+        }
+
+        .lobby-header p {
+            font-size: 1.2em;
+            color: #6c757d;
+            max-width: 600px;
+            margin: 0 auto;
+            line-height: 1.6;
+        }
+
+        .lobby-actions {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 40px;
+            margin-bottom: 50px;
+        }
+
+        .action-card {
+            background: white;
+            padding: 35px;
+            border-radius: 20px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.1);
+            border: 1px solid rgba(255,255,255,0.2);
+            transition: all 0.3s ease;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .action-card::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 4px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        }
+
+        .action-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 20px 40px rgba(0,0,0,0.15);
+        }
+
+        .action-card.create::before {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        }
+
+        .action-card.join::before {
+            background: linear-gradient(135deg, #27ae60 0%, #2ecc71 100%);
+        }
+
+        .action-card h3 {
+            font-size: 1.8em;
+            color: #2c3e50;
+            margin-bottom: 25px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .action-card h3::before {
+            font-size: 1.5em;
+        }
+
+        .create h3::before {
+            content: '🎯';
+        }
+
+        .join h3::before {
+            content: '🚪';
+        }
+
+        .form-group {
+            margin-bottom: 20px;
+        }
+
+        .form-group label {
+            display: block;
+            margin-bottom: 8px;
+            font-weight: 600;
+            color: #2c3e50;
+            font-size: 0.95em;
+        }
+
+        .form-input {
+            width: 100%;
+            padding: 15px;
+            border: 2px solid #e9ecef;
+            border-radius: 12px;
+            font-size: 16px;
+            transition: all 0.3s ease;
+            background: #f8f9fa;
+        }
+
+        .form-input:focus {
+            border-color: #667eea;
+            background: white;
+            outline: none;
+            box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
+        }
+
+        .btn {
+            padding: 15px 30px;
+            border: none;
+            border-radius: 12px;
+            cursor: pointer;
+            font-size: 16px;
+            font-weight: 600;
+            transition: all 0.3s ease;
+            width: 100%;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .btn-primary {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+        }
+
+        .btn-primary:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 20px rgba(102, 126, 234, 0.3);
+        }
+
+        .btn-success {
+            background: linear-gradient(135deg, #27ae60 0%, #2ecc71 100%);
+            color: white;
+        }
+
+        .btn-success:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 20px rgba(39, 174, 96, 0.3);
+        }
+
+        .btn-sm {
+            padding: 10px 20px;
+            font-size: 14px;
+            width: auto;
+        }
+
+        /* Секция доступных комнат */
+        .available-rooms {
+            background: white;
+            padding: 35px;
+            border-radius: 20px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.1);
+        }
+
+        .rooms-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 25px;
+        }
+
+        .rooms-header h3 {
+            font-size: 1.6em;
+            color: #2c3e50;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .rooms-header h3::before {
+            content: '🏠';
+            font-size: 1.3em;
+        }
+
+        .refresh-btn {
+            background: linear-gradient(135deg, #3498db 0%, #2980b9 100%);
+            color: white;
+            border: none;
+            padding: 12px 20px;
+            border-radius: 10px;
+            cursor: pointer;
+            font-weight: 600;
+            transition: all 0.3s ease;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .refresh-btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(52, 152, 219, 0.3);
+        }
+
+        .rooms-list {
+            max-height: 400px;
+            overflow-y: auto;
+            padding-right: 10px;
+        }
+
+        .rooms-list::-webkit-scrollbar {
+            width: 6px;
+        }
+
+        .rooms-list::-webkit-scrollbar-track {
+            background: #f1f1f1;
+            border-radius: 10px;
+        }
+
+        .rooms-list::-webkit-scrollbar-thumb {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            border-radius: 10px;
+        }
+
+        .room-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 20px;
+            background: #f8f9fa;
+            margin-bottom: 15px;
+            border-radius: 15px;
+            border-left: 5px solid #667eea;
+            transition: all 0.3s ease;
+        }
+
+        .room-item:hover {
+            background: white;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.1);
+            transform: translateX(5px);
+        }
+
+        .room-info {
+            flex: 1;
+        }
+
+        .room-info strong {
+            display: block;
+            color: #2c3e50;
+            font-size: 1.2em;
+            margin-bottom: 8px;
+        }
+
+        .room-id {
+            font-size: 0.85em;
+            color: #6c757d;
+            background: #e9ecef;
+            padding: 4px 10px;
+            border-radius: 20px;
+            font-family: 'Courier New', monospace;
+            font-weight: 600;
+        }
+
+        .room-meta {
+            margin-top: 12px;
+            display: flex;
+            gap: 20px;
+            font-size: 0.9em;
+        }
+
+        .room-meta span {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            color: #6c757d;
+        }
+
+        .no-rooms {
+            text-align: center;
+            padding: 60px 20px;
+            color: #6c757d;
+            font-style: italic;
+            font-size: 1.1em;
+        }
+
+        .no-rooms::before {
+            content: '💬';
+            font-size: 3em;
+            display: block;
+            margin-bottom: 15px;
+            opacity: 0.5;
+        }
+
+        /* Основные стили конференции */
+        .header {
+            background: linear-gradient(135deg, #2c3e50 0%, #34495e 100%);
+            color: white;
+            padding: 25px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+        }
+
+        .header h1 {
+            font-size: 2.2em;
+            font-weight: 700;
+        }
+
+        .room-info-badge {
+            font-size: 0.8em;
+            opacity: 0.9;
+            background: rgba(255,255,255,0.1);
+            padding: 5px 12px;
+            border-radius: 20px;
+            margin-left: 15px;
+        }
+
+        .connection-status {
+            padding: 15px;
+            text-align: center;
+            font-weight: bold;
+            background: #f8f9fa;
+            border-bottom: 2px solid #dee2e6;
+            font-size: 1.1em;
+        }
+
+        .main-content {
+            display: grid;
+            grid-template-columns: 2fr 1fr;
+            gap: 25px;
+            padding: 25px;
+            background: #f8f9fa;
+        }
+
+        .video-section {
+            background: white;
+            border-radius: 15px;
+            padding: 25px;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.08);
+        }
+
+        .controls {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 12px;
+            margin-bottom: 25px;
+        }
+
+        .video-controls .btn {
+            width: auto;
+            padding: 12px 20px;
+        }
+
+        .btn-danger {
+            background: linear-gradient(135deg, #e74c3c 0%, #c0392b 100%);
+            color: white;
+        }
+
+        .btn-danger:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 20px rgba(231, 76, 60, 0.3);
+        }
+
+        .btn-warning {
+            background: linear-gradient(135deg, #f39c12 0%, #e67e22 100%);
+            color: white;
+        }
+
+        .btn-warning:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 20px rgba(243, 156, 18, 0.3);
+        }
+
+        .video-container {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 20px;
+            margin-bottom: 25px;
+        }
+
+        .video-wrapper {
+            background: #2c3e50;
+            border-radius: 15px;
+            overflow: hidden;
+            position: relative;
+            box-shadow: 0 8px 25px rgba(0,0,0,0.2);
+        }
+
+        .video-wrapper h3 {
+            position: absolute;
+            top: 15px;
+            left: 15px;
+            color: white;
+            background: rgba(0,0,0,0.7);
+            padding: 8px 15px;
+            border-radius: 10px;
+            font-size: 0.9em;
+            z-index: 1;
+            backdrop-filter: blur(10px);
+        }
+
+        video {
+            width: 100%;
+            height: 220px;
+            object-fit: cover;
+            background: #000;
+        }
+
+        .user-settings {
+            background: #f8f9fa;
+            padding: 20px;
+            border-radius: 12px;
+            border: 2px dashed #dee2e6;
+        }
+
+        .chat-section {
+            background: white;
+            border-radius: 15px;
+            padding: 25px;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.08);
+            display: flex;
+            flex-direction: column;
+        }
+
+        .participants {
+            background: #f8f9fa;
+            padding: 20px;
+            border-radius: 12px;
+            margin-bottom: 20px;
+            border: 1px solid #e9ecef;
+        }
+
+        .participants h3 {
+            margin-bottom: 15px;
+            color: #2c3e50;
+            font-size: 1.3em;
+        }
+
+        #participantsList {
+            max-height: 150px;
+            overflow-y: auto;
+        }
+
+        .participant {
+            padding: 10px 15px;
+            background: white;
+            margin-bottom: 8px;
+            border-radius: 8px;
+            font-size: 0.95em;
+            border-left: 4px solid #3498db;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.05);
+        }
+
+        .chat-container {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            background: #f8f9fa;
+            border-radius: 12px;
+            border: 1px solid #e9ecef;
+            overflow: hidden;
+        }
+
+        .chat-messages {
+            flex: 1;
+            padding: 20px;
+            overflow-y: auto;
+            max-height: 350px;
+            background: white;
+        }
+
+        .chat-message {
+            margin-bottom: 15px;
+            padding: 12px 16px;
+            background: #f8f9fa;
+            border-radius: 12px;
+            border-left: 4px solid #3498db;
+            animation: fadeIn 0.3s ease;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        .chat-message strong {
+            color: #2c3e50;
+        }
+
+        .timestamp {
+            font-size: 0.8em;
+            color: #7f8c8d;
+            float: right;
+        }
+
+        .chat-input {
+            display: flex;
+            padding: 20px;
+            border-top: 2px solid #e9ecef;
+            background: white;
+        }
+
+        #chatInput {
+            flex: 1;
+            padding: 12px 16px;
+            border: 2px solid #e9ecef;
+            border-radius: 10px;
+            margin-right: 12px;
+            font-size: 14px;
+            transition: all 0.3s ease;
+        }
+
+        #chatInput:focus {
+            border-color: #3498db;
+            outline: none;
+            box-shadow: 0 0 0 3px rgba(52, 152, 219, 0.1);
+        }
+
+        .checkbox-group {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin: 15px 0;
+            padding: 15px;
+            background: #f8f9fa;
+            border-radius: 10px;
+        }
+
+        .checkbox-group input[type="checkbox"] {
+            width: 20px;
+            height: 20px;
+            accent-color: #667eea;
+        }
+
+        @media (max-width: 768px) {
+            .lobby-actions {
+                grid-template-columns: 1fr;
+                gap: 25px;
+            }
+
+            .lobby-header h2 {
+                font-size: 2.2em;
+            }
+
+            .main-content {
+                grid-template-columns: 1fr;
+                gap: 20px;
+            }
+
+            .controls {
+                grid-template-columns: 1fr;
+            }
+
+            .video-container {
+                grid-template-columns: 1fr;
+            }
+
+            .header {
+                flex-direction: column;
+                gap: 15px;
+                text-align: center;
+            }
+
+            .rooms-header {
+                flex-direction: column;
+                gap: 15px;
+                align-items: stretch;
+            }
+
+            .room-item {
+                flex-direction: column;
+                gap: 15px;
+                text-align: center;
+            }
+
+            .room-meta {
+                justify-content: center;
+            }
+        }
+
+        /* Анимации */
+        .fade-in {
+            animation: fadeIn 0.5s ease;
+        }
+
+        .pulse {
+            animation: pulse 2s infinite;
+        }
+
+        @keyframes pulse {
+            0% { transform: scale(1); }
+            50% { transform: scale(1.05); }
+            100% { transform: scale(1); }
+        }
+
+        /* Индикаторы состояния медиа */
+        .media-indicator {
+            position: absolute;
+            background: rgba(0, 0, 0, 0.7);
+            color: white;
+            padding: 5px 10px;
+            border-radius: 15px;
+            font-size: 12px;
+            font-weight: bold;
+            z-index: 10;
+            display: flex;
+            align-items: center;
+            gap: 5px;
+        }
+
+        .video-indicator {
+            top: 10px;
+            left: 10px;
+        }
+
+        .audio-indicator {
+            top: 10px;
+            right: 10px;
+        }
+
+        .remote-video-indicator {
+            top: 40px;
+            left: 10px;
+        }
+
+        .remote-audio-indicator {
+            top: 40px;
+            right: 10px;
+        }
+
+        /* Контейнеры видео */
+        .video-wrapper {
+            position: relative;
+            background: #2c3e50;
+            border-radius: 15px;
+            overflow: hidden;
+            box-shadow: 0 8px 25px rgba(0,0,0,0.2);
+        }
+
+        .remote-video-wrapper {
+            min-height: 200px;
+        }
+
+        /* Кнопка полноэкранного режима */
+        .fullscreen-btn {
+            position: absolute;
+            bottom: 10px;
+            right: 10px;
+            background: rgba(0, 0, 0, 0.7);
+            color: white;
+            border: none;
+            border-radius: 5px;
+            padding: 8px 12px;
+            cursor: pointer;
+            z-index: 10;
+            font-size: 16px;
+            transition: all 0.3s ease;
+        }
+
+        .fullscreen-btn:hover {
+            background: rgba(0, 0, 0, 0.9);
+            transform: scale(1.1);
+        }
+
+        /* Имя пользователя на видео */
+        .remote-user-name {
+            position: absolute;
+            bottom: 10px;
+            left: 10px;
+            background: rgba(0, 0, 0, 0.7);
+            color: white;
+            padding: 5px 10px;
+            border-radius: 15px;
+            font-size: 12px;
+            font-weight: bold;
+            z-index: 10;
+        }
+
+        /* Адаптивная сетка видео */
+        .video-container {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 15px;
+            margin-bottom: 20px;
+        }
+
+        @media (max-width: 768px) {
+            .video-container {
+                grid-template-columns: 1fr;
+            }
+
+            .video-wrapper {
+                min-height: 250px;
+            }
+        }
+
+        /* Стили для полноэкранного режима */
+        video:fullscreen {
+            width: 100vw;
+            height: 100vh;
+            object-fit: contain;
+        }
+
+        .video-wrapper:fullscreen {
+            background: black;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .video-wrapper:fullscreen video {
+            max-width: 100%;
+            max-height: 100%;
+        }
+    </style>
 </head>
 <body>
     <div class="container">
-        <header>
-            <div class="header-top">
-                <h1>🎥 Video Conference Pro</h1>
-                <div class="connection-info">
-                    <span id="connectionStatus" class="status disconnected">Отключено</span>
-                    <span id="roomInfo">Комната: <span id="roomId">-</span></span>
-                </div>
-            </div>
-
-            <div class="controls">
-                <div class="control-group">
-                    <button id="startCall" class="btn-primary">Начать звонок</button>
-                    <button id="shareScreen" class="btn-secondary">Показать экран</button>
-                    <button id="stopScreen" class="btn-warning">Остановить экран</button>
+        <!-- Лобби для выбора комнаты -->
+        <div id="lobbyView" class="lobby-section">
+            <div class="lobby-container">
+                <div class="lobby-header">
+                    <h2>Video Conference Pro</h2>
+                    <p>Создайте новую комнату для видеозвонка или присоединитесь к существующей</p>
                 </div>
 
-                <div class="control-group">
-                    <button id="startRecording" class="btn-danger">Начать запись</button>
-                    <button id="stopRecording" class="btn-warning">Остановить запись</button>
-                    <button id="downloadRecording" class="btn-success">Скачать запись</button>
-                </div>
+                <div class="lobby-actions">
+                    <div class="action-card create">
+                        <h3>Создать комнату</h3>
+                        <div class="form-group">
+                            <label>Название комнаты</label>
+                            <input type="text" id="roomNameInput" class="form-input" placeholder="Введите название комнаты" value="Моя видеокомната">
+                        </div>
+                        <div class="form-group">
+                            <label>Ваше имя</label>
+                            <input type="text" id="userNameLobby" class="form-input" placeholder="Введите ваше имя" value="Участник">
+                        </div>
+                        <button id="createRoomBtn" class="btn btn-primary">🎯 Создать комнату</button>
+                    </div>
 
-                <div class="control-group">
-                    <select id="videoQuality" class="quality-selector">
-                        <option value="hd">HD качество</option>
-                        <option value="sd">SD качество</option>
-                        <option value="low">Низкое качество</option>
-                    </select>
-                    <input type="text" id="userName" placeholder="Ваше имя" class="name-input">
-                    <button id="updateName" class="btn-secondary">Обновить имя</button>
-                </div>
-            </div>
-        </header>
-
-        <div class="main-content">
-            <div class="video-section">
-                <div class="video-container" id="videoContainer">
-                    <div class="empty-state">
-                        <h3>Подключитесь к видеозвонку</h3>
-                        <p>Нажмите "Начать звонок" для подключения</p>
+                    <div class="action-card join">
+                        <h3>Присоединиться к комнате</h3>
+                        <div class="form-group">
+                            <label>ID комнаты</label>
+                            <input type="text" id="roomIdInput" class="form-input" placeholder="Введите ID комнаты">
+                        </div>
+                        <div class="form-group">
+                            <label>Ваше имя</label>
+                            <input type="text" class="form-input" placeholder="Введите ваше имя" value="Участник" disabled style="background: #e9ecef; color: #6c757d;">
+                            <small style="color: #6c757d; font-size: 0.85em;">Имя берется из формы создания</small>
+                        </div>
+                        <button id="joinRoomBtn" class="btn btn-success">🚪 Присоединиться</button>
                     </div>
                 </div>
 
-                <div class="local-video-container">
-                    <div class="local-video-header">
-                        <span>Ваша камера</span>
-                        <div class="local-controls">
-                            <button id="toggleVideo" class="btn-icon" title="Выключить видео">📹</button>
-                            <button id="toggleAudio" class="btn-icon" title="Выключить звук">🎤</button>
+                <div class="available-rooms">
+                    <div class="rooms-header">
+                        <h3>Активные комнаты</h3>
+                        <button id="refreshRoomsBtn" class="refresh-btn">
+                            🔄 Обновить список
+                        </button>
+                    </div>
+                    <div id="roomsList" class="rooms-list">
+                        <div class="no-rooms">Загрузка активных комнат...</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Основная секция конференции -->
+        <div id="conferenceView" style="display: none;">
+            <div class="header">
+                <h1>Video Conference Pro
+                    <span id="currentRoomName" class="room-info-badge"></span>
+                    <span id="currentRoomId" class="room-info-badge"></span>
+                </h1>
+                <button id="leaveRoomBtn" class="btn btn-danger">🚪 Покинуть комнату</button>
+            </div>
+
+            <div id="connectionStatus" class="connection-status">Соединение отключено</div>
+
+            <div class="main-content">
+                <div class="video-section">
+                    <div class="controls video-controls">
+                        <button id="startCall" class="btn btn-primary">🎥 Начать звонок</button>
+                        <button id="toggleVideo" class="btn btn-success">📷 Вкл/Выкл</button>
+                        <button id="toggleAudio" class="btn btn-success">🎤 Вкл/Выкл</button>
+                        <button id="shareScreen" class="btn btn-success">📺 Показать экран</button>
+                        <button id="stopScreen" class="btn btn-warning">⏹️ Остановить экран</button>
+                        <button id="startRecord" class="btn btn-success">● Начать запись</button>
+                        <button id="stopRecord" class="btn btn-danger">⏹️ Остановить запись</button>
+                        <button id="downloadRecord" class="btn btn-primary">💾 Скачать запись</button>
+                    </div>
+
+                    <div class="checkbox-group">
+                        <input type="checkbox" id="hdQuality">
+                        <label for="hdQuality">🎨 HD качество (высокая четкость)</label>
+                    </div>
+
+                    <div class="video-container">
+                        <div class="video-wrapper">
+                            <h3>🎥 Ваша камера</h3>
+                            <video id="localVideo" autoplay muted playsinline></video>
                         </div>
                     </div>
-                    <video id="localVideo" autoplay muted></video>
-                </div>
-            </div>
 
-            <div class="chat-section">
-                <div class="chat-header">
-                    <h3>💬 Чат</h3>
-                    <span class="participants-count">Участники: <span id="participantsCount">0</span></span>
-                </div>
+                    <div id="remoteVideos" class="video-container">
+                        <!-- Здесь будут появляться видео других участников -->
+                    </div>
 
-                <div class="chat-messages" id="chatMessages">
-                    <div class="system-message">
-                        Добро пожаловать в чат! Начните общение с другими участниками.
+                    <div class="user-settings">
+                        <div class="form-group">
+                            <label for="userName">👤 Ваше имя</label>
+                            <input type="text" id="userName" class="form-input" placeholder="Введите ваше имя" value="Участник">
+                        </div>
+                        <button id="updateName" class="btn btn-primary">🔄 Обновить имя</button>
                     </div>
                 </div>
 
-                <div class="chat-input-container">
-                    <input type="text" id="chatInput" placeholder="Введите сообщение..." maxlength="500">
-                    <button id="sendMessage" class="btn-primary">Отправить</button>
+                <div class="chat-section">
+                    <div class="participants">
+                        <h3>👥 Участники: <span class="participants-count">0</span></h3>
+                        <div id="participantsList">
+                            <!-- Список участников будет здесь -->
+                        </div>
+                    </div>
+
+                    <div class="chat-container">
+                        <div id="chatMessages" class="chat-messages">
+                            <div class="chat-message">
+                                <strong>🤖 Система:</strong> Добро пожаловать в чат! Начните общение с другими участниками.
+                                <span class="timestamp"></span>
+                            </div>
+                        </div>
+                        <div class="chat-input">
+                            <input type="text" id="chatInput" placeholder="Введите сообщение...">
+                            <button id="sendChat" class="btn btn-primary">📤 Отправить</button>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
     </div>
 
-    <script src="/socket.io/socket.io.js"></script>
     <script src="script.js"></script>
 </body>
 </html>
