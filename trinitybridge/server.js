@@ -1,277 +1,634 @@
 const express = require('express');
 const http = require('http');
-const https = require('https');
-const socketIo = require('socket.io');
+const WebSocket = require('ws');
 const path = require('path');
-const fs = require('fs');
-const { v4: uuidv4 } = require('uuid');
+require('dotenv').config();
 
 const app = express();
-const PORT = process.env.PORT || 3000;
-
-// Загрузка SSL сертификатов
-let httpsOptions = {};
-if (process.env.FORCE_HTTPS === 'true') {
-    try {
-        httpsOptions = {
-            key: fs.readFileSync(process.env.HTTPS_KEY || './ssl/private.key'),
-            cert: fs.readFileSync(process.env.HTTPS_CERT || './ssl/certificate.crt')
-        };
-        console.log('✅ SSL сертификаты загружены');
-    } catch (error) {
-        console.warn('⚠️ Не удалось загрузить SSL сертификаты, используем HTTP');
-    }
-}
-
-// Создаем сервер в зависимости от настроек
-const server = httpsOptions.key && httpsOptions.cert
-    ? https.createServer(httpsOptions, app)
-    : http.createServer(app);
-
-const io = socketIo(server, {
-    cors: {
-        origin: process.env.CLIENT_URL || "*",
-        methods: ["GET", "POST"]
-    },
-    // Разрешаем небезопасные соединения для IP-адресов
-    allowEIO3: true
+const server = http.createServer(app);
+const wss = new WebSocket.Server({
+  server,
+  clientTracking: true,
+  perMessageDeflate: false
 });
 
-// Разрешаем CORS для всех источников (для тестирования)
-app.use((req, res, next) => {
-    const allowedOrigins = process.env.CLIENT_URL ? [process.env.CLIENT_URL] : ['*'];
-    const origin = req.headers.origin;
+// Хранилище комнат и пользователей
+const rooms = new Map();
 
-    if (allowedOrigins.includes('*') || allowedOrigins.includes(origin)) {
-        res.header('Access-Control-Allow-Origin', origin || '*');
-    }
-
-    res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-    res.header('Access-Control-Allow-Credentials', 'true');
-
-    if (req.method === 'OPTIONS') {
-        return res.sendStatus(200);
-    }
-    next();
-});
-
-// Остальной код сервера остается без изменений...
-// [ваш существующий код]
-
-// HTTPS конфигурация (для продакшена)
-const httpsOptions = {
-    key: process.env.HTTPS_KEY ? fs.readFileSync(process.env.HTTPS_KEY) : null,
-    cert: process.env.HTTPS_CERT ? fs.readFileSync(process.env.HTTPS_CERT) : null
-};
-
-const server = process.env.NODE_ENV === 'production' && httpsOptions.key
-    ? https.createServer(httpsOptions, app)
-    : http.createServer(app);
-
-const io = socketIo(server, {
-    cors: {
-        origin: process.env.CLIENT_URL || "*",
-        methods: ["GET", "POST"]
-    },
-    transports: ['websocket', 'polling']
-});
-
-// Redis для масштабирования (опционально)
-let pubClient, subClient;
-if (process.env.REDIS_URL) {
-    pubClient = redis.createClient({ url: process.env.REDIS_URL });
-    subClient = pubClient.duplicate();
-
-    Promise.all([pubClient.connect(), subClient.connect()]).then(() => {
-        io.adapter(createAdapter(pubClient, subClient));
-        console.log('Redis adapter connected');
-    });
-}
-
-// STUN/TURN серверы
-const iceServers = [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' }
-];
-
-// Добавляем TURN серверы если есть в env
-if (process.env.TURN_SERVER) {
-    iceServers.push({
-        urls: process.env.TURN_SERVER,
-        username: process.env.TURN_USERNAME,
-        credential: process.env.TURN_CREDENTIAL
-    });
-}
-
-// Статические файлы
 app.use(express.static(path.join(__dirname, 'public')));
 app.use(express.json());
 
-// Хранилище комнат
-const rooms = new Map();
+// WebSocket для видеозвонка с комнатами
+wss.on('connection', (ws, req) => {
+  console.log('✅ Новое WebSocket соединение');
 
-// API для получения ICE серверов
-app.get('/api/ice-servers', (req, res) => {
-    res.json({ iceServers });
-});
+  let currentRoom = null;
+  let userData = null;
 
-// API для создания комнаты
-app.post('/api/rooms', (req, res) => {
-    const roomId = uuidv4();
-    const room = {
-        id: roomId,
-        participants: new Set(),
-        createdAt: new Date(),
-        settings: {
-            maxParticipants: req.body.maxParticipants || 50,
-            recordingAllowed: req.body.recordingAllowed !== false,
-            screenSharingAllowed: req.body.screenSharingAllowed !== false
-        }
-    };
-    rooms.set(roomId, room);
-    res.json({ roomId });
-});
+  ws.on('message', (message) => {
+    try {
+      const data = JSON.parse(message);
+      console.log('📨 Получено сообщение:', data.type);
 
-io.on('connection', (socket) => {
-    console.log('User connected:', socket.id);
+      switch (data.type) {
+        case 'create-room':
+          // Создание новой комнаты
+          const newRoomId = generateRoomId();
+          const roomName = data.roomName || `Комната ${newRoomId}`;
 
-    let currentRoom = null;
-    let userData = {
-        id: socket.id,
-        name: `User ${socket.id.substring(0, 6)}`,
-        isScreenSharing: false
-    };
+          rooms.set(newRoomId, {
+            id: newRoomId,
+            name: roomName,
+            creator: data.userName,
+            participants: new Map(),
+            createdAt: new Date()
+          });
 
-    socket.on('join-room', (data) => {
-        const { roomId, userName } = data;
+          console.log(`✅ Комната создана: ${roomName} (${newRoomId})`);
 
-        if (userName) userData.name = userName;
+          ws.send(JSON.stringify({
+            type: 'room-created',
+            roomId: newRoomId,
+            roomName: roomName
+          }));
+          break;
 
-        const room = rooms.get(roomId);
-        if (!room) {
-            socket.emit('error', { message: 'Room not found' });
+        case 'join-room':
+          // Присоединение к комнате
+          if (!rooms.has(data.roomId)) {
+            ws.send(JSON.stringify({
+              type: 'error',
+              message: 'Комната не найдена'
+            }));
             return;
-        }
+          }
 
-        if (room.participants.size >= room.settings.maxParticipants) {
-            socket.emit('error', { message: 'Room is full' });
-            return;
-        }
+          currentRoom = data.roomId;
+          userData = {
+            id: generateUserId(),
+            name: data.userName || 'Участник',
+            ws: ws,
+            videoEnabled: true,
+            audioEnabled: true
+          };
 
-        // Покидаем предыдущую комнату если есть
-        if (currentRoom) {
-            socket.leave(currentRoom);
-            socket.to(currentRoom).emit('user-left', { userId: socket.id });
-        }
+          const room = rooms.get(currentRoom);
+          room.participants.set(userData.id, userData);
 
-        currentRoom = roomId;
-        room.participants.add(socket.id);
-        socket.join(roomId);
+          console.log(`✅ Пользователь ${userData.name} присоединился к комнате ${currentRoom}`);
 
-        // Отправляем ICE серверы
-        socket.emit('ice-servers', { iceServers });
+          // Уведомляем всех в комнате о новом участнике
+          broadcastToRoom(currentRoom, {
+            type: 'user-joined',
+            user: {
+              id: userData.id,
+              name: userData.name
+            },
+            participants: getRoomParticipants(currentRoom)
+          }, userData.id);
 
-        // Уведомляем других участников
-        socket.to(roomId).emit('user-joined', {
-            userId: socket.id,
-            userData
-        });
+          // Отправляем текущему пользователю информацию о комнате
+          ws.send(JSON.stringify({
+            type: 'room-joined',
+            roomId: currentRoom,
+            roomName: room.name,
+            yourId: userData.id,
+            participants: getRoomParticipants(currentRoom).filter(p => p.id !== userData.id),
+            isCreator: room.creator === userData.name
+          }));
+          break;
 
-        // Отправляем список текущих участников
-        const participants = Array.from(room.participants)
-            .filter(id => id !== socket.id)
-            .map(id => ({ userId: id, userData: { name: `User ${id.substring(0, 6)}` } }));
+        case 'list-rooms':
+          // Список доступных комнат
+          const activeRooms = Array.from(rooms.entries())
+            .filter(([id, room]) => room.participants.size > 0)
+            .map(([id, room]) => ({
+              id: room.id,
+              name: room.name,
+              participants: room.participants.size,
+              creator: room.creator
+            }));
 
-        socket.emit('room-participants', { participants });
+          ws.send(JSON.stringify({
+            type: 'rooms-list',
+            rooms: activeRooms
+          }));
+          break;
 
-        console.log(`User ${socket.id} joined room ${roomId}`);
-    });
+        case 'leave-room':
+          // Выход из комнаты
+          if (currentRoom && userData) {
+            leaveRoom(currentRoom, userData.id);
+            currentRoom = null;
+            userData = null;
+          }
+          break;
 
-    socket.on('send-message', (data) => {
-        if (currentRoom) {
-            socket.to(currentRoom).emit('new-message', {
-                userId: socket.id,
-                userData,
-                message: data.message,
-                timestamp: new Date()
-            });
-        }
-    });
-
-    socket.on('toggle-screen-share', (data) => {
-        userData.isScreenSharing = data.isSharing;
-        if (currentRoom) {
-            socket.to(currentRoom).emit('user-screen-share-changed', {
-                userId: socket.id,
-                isSharing: data.isSharing
-            });
-        }
-    });
-
-    socket.on('change-video-quality', (data) => {
-        if (currentRoom) {
-            socket.to(currentRoom).emit('user-quality-changed', {
-                userId: socket.id,
-                quality: data.quality
-            });
-        }
-    });
-
-    // WebRTC signaling
-    socket.on('offer', (data) => {
-        socket.to(data.target).emit('offer', {
-            from: socket.id,
-            offer: data.offer,
-            userData
-        });
-    });
-
-    socket.on('answer', (data) => {
-        socket.to(data.target).emit('answer', {
-            from: socket.id,
-            answer: data.answer
-        });
-    });
-
-    socket.on('ice-candidate', (data) => {
-        socket.to(data.target).emit('ice-candidate', {
-            from: socket.id,
-            candidate: data.candidate
-        });
-    });
-
-    socket.on('disconnect', () => {
-        console.log('User disconnected:', socket.id);
-
-        if (currentRoom) {
-            const room = rooms.get(currentRoom);
-            if (room) {
-                room.participants.delete(socket.id);
-
-                // Удаляем комнату если пустая
-                if (room.participants.size === 0) {
-                    rooms.delete(currentRoom);
-                } else {
-                    socket.to(currentRoom).emit('user-left', { userId: socket.id });
-                }
+        case 'webrtc-offer':
+          // Обработка WebRTC offer
+          if (data.targetUserId && rooms.has(currentRoom)) {
+            const targetUser = rooms.get(currentRoom).participants.get(data.targetUserId);
+            if (targetUser && targetUser.ws.readyState === WebSocket.OPEN) {
+              targetUser.ws.send(JSON.stringify({
+                type: 'webrtc-offer',
+                offer: data.offer,
+                senderId: userData.id
+              }));
             }
-        }
+          }
+          break;
+
+        case 'webrtc-answer':
+          // Обработка WebRTC answer
+          if (data.targetUserId && rooms.has(currentRoom)) {
+            const targetUser = rooms.get(currentRoom).participants.get(data.targetUserId);
+            if (targetUser && targetUser.ws.readyState === WebSocket.OPEN) {
+              targetUser.ws.send(JSON.stringify({
+                type: 'webrtc-answer',
+                answer: data.answer,
+                senderId: userData.id
+              }));
+            }
+          }
+          break;
+
+        case 'ice-candidate':
+          // Обработка ICE candidate
+          if (data.targetUserId && rooms.has(currentRoom)) {
+            const targetUser = rooms.get(currentRoom).participants.get(data.targetUserId);
+            if (targetUser && targetUser.ws.readyState === WebSocket.OPEN) {
+              targetUser.ws.send(JSON.stringify({
+                type: 'ice-candidate',
+                candidate: data.candidate,
+                senderId: userData.id
+              }));
+            }
+          }
+          break;
+
+        case 'chat-message':
+          // Пересылаем сообщение чата всем в комнате
+          if (currentRoom) {
+            broadcastToRoom(currentRoom, {
+              type: 'chat-message',
+              message: data.message,
+              user: {
+                id: userData.id,
+                name: userData.name
+              },
+              timestamp: new Date().toISOString()
+            });
+          }
+          break;
+
+        case 'media-state':
+          // Пересылаем состояние медиа всем в комнате
+          if (currentRoom && userData) {
+            // Обновляем состояние пользователя
+            userData.videoEnabled = data.videoEnabled;
+            userData.audioEnabled = data.audioEnabled;
+
+            broadcastToRoom(currentRoom, {
+              type: 'media-state',
+              userId: userData.id,
+              videoEnabled: data.videoEnabled,
+              audioEnabled: data.audioEnabled
+            }, userData.id);
+          }
+          break;
+
+        case 'screen-share':
+          // Уведомление о начале демонстрации экрана
+          if (currentRoom) {
+            broadcastToRoom(currentRoom, {
+              type: 'screen-share',
+              senderId: userData.id
+            }, userData.id);
+          }
+          break;
+
+        case 'stop-screen-share':
+          // Уведомление об остановке демонстрации экрана
+          if (currentRoom) {
+            broadcastToRoom(currentRoom, {
+              type: 'stop-screen-share',
+              senderId: userData.id
+            }, userData.id);
+          }
+          break;
+
+        case 'start-record':
+          // Уведомление о начале записи
+          if (currentRoom) {
+            broadcastToRoom(currentRoom, {
+              type: 'start-record',
+              senderId: userData.id
+            }, userData.id);
+          }
+          break;
+
+        case 'stop-record':
+          // Уведомление об остановке записи
+          if (currentRoom) {
+            broadcastToRoom(currentRoom, {
+              type: 'stop-record',
+              senderId: userData.id
+            }, userData.id);
+          }
+          break;
+
+        default:
+          console.log('❌ Неизвестный тип сообщения:', data.type);
+      }
+    } catch (error) {
+      console.error('❌ Ошибка обработки WebSocket сообщения:', error);
+      ws.send(JSON.stringify({
+        type: 'error',
+        message: 'Ошибка обработки сообщения'
+      }));
+    }
+  });
+
+  ws.on('close', () => {
+    console.log('🔌 WebSocket соединение закрыто');
+    if (currentRoom && userData) {
+      leaveRoom(currentRoom, userData.id);
+    }
+  });
+
+  ws.on('error', (error) => {
+    console.error('❌ WebSocket ошибка:', error);
+  });
+});
+
+function leaveRoom(roomId, userId) {
+  if (rooms.has(roomId)) {
+    const room = rooms.get(roomId);
+    const user = room.participants.get(userId);
+
+    if (user) {
+      room.participants.delete(userId);
+      console.log(`🔌 Пользователь ${user.name} покинул комнату ${roomId}`);
+
+      // Уведомляем остальных о выходе пользователя
+      broadcastToRoom(roomId, {
+        type: 'user-left',
+        userId: userId,
+        participants: getRoomParticipants(roomId)
+      });
+
+      // Удаляем пустую комнату через некоторое время
+      if (room.participants.size === 0) {
+        setTimeout(() => {
+          if (rooms.has(roomId) && rooms.get(roomId).participants.size === 0) {
+            rooms.delete(roomId);
+            console.log(`🗑️ Комната ${roomId} удалена (нет участников)`);
+          }
+        }, 300000); // 5 минут
+      }
+    }
+  }
+}
+
+function broadcastToRoom(roomId, message, excludeUserId = null) {
+  if (rooms.has(roomId)) {
+    const room = rooms.get(roomId);
+    let sentCount = 0;
+
+    room.participants.forEach((user, userId) => {
+      if (userId !== excludeUserId && user.ws.readyState === WebSocket.OPEN) {
+        user.ws.send(JSON.stringify(message));
+        sentCount++;
+      }
     });
+
+    console.log(`📢 Сообщение ${message.type} отправлено ${sentCount} пользователям в комнате ${roomId}`);
+  }
+}
+
+function getRoomParticipants(roomId) {
+  if (rooms.has(roomId)) {
+    return Array.from(rooms.get(roomId).participants.values()).map(user => ({
+      id: user.id,
+      name: user.name,
+      videoEnabled: user.videoEnabled,
+      audioEnabled: user.audioEnabled
+    }));
+  }
+  return [];
+}
+
+function generateRoomId() {
+  return Math.random().toString(36).substr(2, 8).toUpperCase();
+}
+
+function generateUserId() {
+  return Math.random().toString(36).substr(2, 9);
+}
+
+// API для получения списка комнат
+app.get('/api/rooms', (req, res) => {
+  try {
+    const activeRooms = Array.from(rooms.entries())
+      .filter(([id, room]) => room.participants.size > 0)
+      .map(([id, room]) => ({
+        id: room.id,
+        name: room.name,
+        participants: room.participants.size,
+        creator: room.creator,
+        createdAt: room.createdAt
+      }));
+
+    res.json({
+      success: true,
+      rooms: activeRooms,
+      total: activeRooms.length
+    });
+  } catch (error) {
+    console.error('❌ Ошибка получения списка комнат:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Ошибка сервера'
+    });
+  }
+});
+
+// API для получения информации о комнате
+app.get('/api/rooms/:roomId', (req, res) => {
+  try {
+    const roomId = req.params.roomId;
+
+    if (!rooms.has(roomId)) {
+      return res.status(404).json({
+        success: false,
+        error: 'Комната не найдена'
+      });
+    }
+
+    const room = rooms.get(roomId);
+    const participants = getRoomParticipants(roomId);
+
+    res.json({
+      success: true,
+      room: {
+        id: room.id,
+        name: room.name,
+        creator: room.creator,
+        createdAt: room.createdAt,
+        participants: participants,
+        participantsCount: participants.length
+      }
+    });
+  } catch (error) {
+    console.error('❌ Ошибка получения информации о комнате:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Ошибка сервера'
+    });
+  }
+});
+
+// API для очистки пустых комнат
+app.delete('/api/rooms/cleanup', (req, res) => {
+  try {
+    let cleanedCount = 0;
+    const now = new Date();
+
+    rooms.forEach((room, roomId) => {
+      if (room.participants.size === 0) {
+        // Удаляем комнаты старше 1 часа
+        const roomAge = now - room.createdAt;
+        if (roomAge > 3600000) { // 1 час
+          rooms.delete(roomId);
+          cleanedCount++;
+          console.log(`🧹 Удалена старая комната: ${roomId}`);
+        }
+      }
+    });
+
+    res.json({
+      success: true,
+      message: `Удалено ${cleanedCount} пустых комнат`,
+      cleaned: cleanedCount
+    });
+  } catch (error) {
+    console.error('❌ Ошибка очистки комнат:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Ошибка сервера'
+    });
+  }
+});
+
+// API для получения статистики сервера
+app.get('/api/stats', (req, res) => {
+  try {
+    const totalRooms = rooms.size;
+    let totalUsers = 0;
+    let activeRooms = 0;
+
+    rooms.forEach(room => {
+      totalUsers += room.participants.size;
+      if (room.participants.size > 0) {
+        activeRooms++;
+      }
+    });
+
+    res.json({
+      success: true,
+      stats: {
+        totalRooms: totalRooms,
+        activeRooms: activeRooms,
+        totalUsers: totalUsers,
+        uptime: process.uptime(),
+        memory: process.memoryUsage(),
+        nodeVersion: process.version
+      }
+    });
+  } catch (error) {
+    console.error('❌ Ошибка получения статистики:', error);
+    res.status(500).json({
+      success: false,
+      error: 'Ошибка сервера'
+    });
+  }
+});
+
+// Fallback для WebSocket сообщений через HTTP (для Long Polling)
+app.post('/api/ws', (req, res) => {
+  try {
+    const { type, roomId, userName, message, targetUserId, offer, answer, candidate } = req.body;
+
+    // Эмуляция обработки WebSocket сообщений через HTTP
+    // В реальном приложении здесь нужно интегрировать с основной логикой
+
+    switch (type) {
+      case 'create-room':
+        const newRoomId = generateRoomId();
+        const roomName = req.body.roomName || `Комната ${newRoomId}`;
+
+        rooms.set(newRoomId, {
+          id: newRoomId,
+          name: roomName,
+          creator: userName,
+          participants: new Map(),
+          createdAt: new Date()
+        });
+
+        res.json({
+          type: 'room-created',
+          roomId: newRoomId,
+          roomName: roomName
+        });
+        break;
+
+      case 'join-room':
+        if (!rooms.has(roomId)) {
+          return res.status(404).json({
+            type: 'error',
+            message: 'Комната не найдена'
+          });
+        }
+
+        // Здесь должна быть полная логика присоединения
+        res.json({
+          type: 'room-joined',
+          roomId: roomId,
+          roomName: rooms.get(roomId).name,
+          yourId: generateUserId()
+        });
+        break;
+
+      case 'chat-message':
+        if (rooms.has(roomId)) {
+          broadcastToRoom(roomId, {
+            type: 'chat-message',
+            message: message,
+            user: { name: userName },
+            timestamp: new Date().toISOString()
+          });
+        }
+        res.json({ success: true });
+        break;
+
+      default:
+        res.status(400).json({
+          type: 'error',
+          message: 'Неподдерживаемый тип сообщения'
+        });
+    }
+  } catch (error) {
+    console.error('❌ Ошибка обработки HTTP WebSocket:', error);
+    res.status(500).json({
+      type: 'error',
+      message: 'Ошибка сервера'
+    });
+  }
+});
+
+// Health check endpoint
+app.get('/health', (req, res) => {
+  const totalRooms = rooms.size;
+  let totalUsers = 0;
+
+  rooms.forEach(room => {
+    totalUsers += room.participants.size;
+  });
+
+  res.json({
+    status: 'ok',
+    timestamp: new Date().toISOString(),
+    rooms: totalRooms,
+    totalUsers: totalUsers,
+    uptime: process.uptime()
+  });
+});
+
+// Статус сервера
+app.get('/status', (req, res) => {
+  const totalRooms = rooms.size;
+  let totalUsers = 0;
+  let activeRooms = 0;
+
+  rooms.forEach(room => {
+    totalUsers += room.participants.size;
+    if (room.participants.size > 0) {
+      activeRooms++;
+    }
+  });
+
+  res.json({
+    status: 'running',
+    server: 'TrinityBridge Video Conference',
+    version: '1.0.0',
+    timestamp: new Date().toISOString(),
+    statistics: {
+      totalRooms: totalRooms,
+      activeRooms: activeRooms,
+      totalUsers: totalUsers,
+      emptyRooms: totalRooms - activeRooms
+    },
+    system: {
+      uptime: process.uptime(),
+      nodeVersion: process.version,
+      platform: process.platform,
+      memory: process.memoryUsage()
+    }
+  });
 });
 
 // Graceful shutdown
-process.on('SIGTERM', () => {
-    console.log('SIGTERM received, shutting down gracefully');
-    server.close(() => {
-        if (pubClient) pubClient.quit();
-        if (subClient) subClient.quit();
-        process.exit(0);
-    });
+function gracefulShutdown() {
+  console.log('🔄 Получен сигнал завершения, закрываю сервер...');
+
+  // Уведомляем всех клиентов о закрытии
+  wss.clients.forEach(client => {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(JSON.stringify({
+        type: 'server-shutdown',
+        message: 'Сервер перезапускается, попробуйте подключиться через несколько секунд'
+      }));
+    }
+  });
+
+  // Закрываем WebSocket сервер
+  wss.close(() => {
+    console.log('✅ WebSocket сервер закрыт');
+  });
+
+  // Закрываем HTTP сервер
+  server.close(() => {
+    console.log('✅ HTTP сервер закрыт');
+    process.exit(0);
+  });
+
+  // Принудительное завершение через 10 секунд
+  setTimeout(() => {
+    console.log('❌ Принудительное завершение');
+    process.exit(1);
+  }, 10000);
+}
+
+process.on('SIGTERM', gracefulShutdown);
+process.on('SIGINT', gracefulShutdown);
+
+// Обработка необработанных исключений
+process.on('uncaughtException', (error) => {
+  console.error('❌ Необработанное исключение:', error);
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-    console.log(`🚀 Сервер запущен на порту ${PORT}`);
-    console.log(`📡 Доступ по адресу: ${process.env.CLIENT_URL || `http://localhost:${PORT}`}`);
-    console.log(`🔐 HTTPS: ${httpsOptions.key ? 'Включен' : 'Выключен'}`);
+process.on('unhandledRejection', (reason, promise) => {
+  console.error('❌ Необработанный промис:', reason);
 });
+
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, () => {
+  console.log('🚀 Сервер запущен!');
+  console.log(`📍 Порт: ${PORT}`);
+  console.log(`🌐 WebSocket: ws://localhost:${PORT}/ws`);
+  console.log(`📊 Статус: http://localhost:${PORT}/status`);
+  console.log(`❤️  Health: http://localhost:${PORT}/health`);
+  console.log('✅ Система комнат готова к работе');
+});
+
+module.exports = { app, server, rooms };
