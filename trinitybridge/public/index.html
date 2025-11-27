@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Video Conference Pro</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <div class="header-top">
+                <h1>🎥 Video Conference Pro</h1>
+                <div class="connection-info">
+                    <span id="connectionStatus" class="status disconnected">Отключено</span>
+                    <span id="roomInfo">Комната: <span id="roomId">-</span></span>
+                </div>
+            </div>
+
+            <div class="controls">
+                <div class="control-group">
+                    <button id="startCall" class="btn-primary">Начать звонок</button>
+                    <button id="shareScreen" class="btn-secondary">Показать экран</button>
+                    <button id="stopScreen" class="btn-warning">Остановить экран</button>
+                </div>
+
+                <div class="control-group">
+                    <button id="startRecording" class="btn-danger">Начать запись</button>
+                    <button id="stopRecording" class="btn-warning">Остановить запись</button>
+                    <button id="downloadRecording" class="btn-success">Скачать запись</button>
+                </div>
+
+                <div class="control-group">
+                    <select id="videoQuality" class="quality-selector">
+                        <option value="hd">HD качество</option>
+                        <option value="sd">SD качество</option>
+                        <option value="low">Низкое качество</option>
+                    </select>
+                    <input type="text" id="userName" placeholder="Ваше имя" class="name-input">
+                    <button id="updateName" class="btn-secondary">Обновить имя</button>
+                </div>
+            </div>
+        </header>
+
+        <div class="main-content">
+            <div class="video-section">
+                <div class="video-container" id="videoContainer">
+                    <div class="empty-state">
+                        <h3>Подключитесь к видеозвонку</h3>
+                        <p>Нажмите "Начать звонок" для подключения</p>
+                    </div>
+                </div>
+
+                <div class="local-video-container">
+                    <div class="local-video-header">
+                        <span>Ваша камера</span>
+                        <div class="local-controls">
+                            <button id="toggleVideo" class="btn-icon" title="Выключить видео">📹</button>
+                            <button id="toggleAudio" class="btn-icon" title="Выключить звук">🎤</button>
+                        </div>
+                    </div>
+                    <video id="localVideo" autoplay muted></video>
+                </div>
+            </div>
+
+            <div class="chat-section">
+                <div class="chat-header">
+                    <h3>💬 Чат</h3>
+                    <span class="participants-count">Участники: <span id="participantsCount">0</span></span>
+                </div>
+
+                <div class="chat-messages" id="chatMessages">
+                    <div class="system-message">
+                        Добро пожаловать в чат! Начните общение с другими участниками.
+                    </div>
+                </div>
+
+                <div class="chat-input-container">
+                    <input type="text" id="chatInput" placeholder="Введите сообщение..." maxlength="500">
+                    <button id="sendMessage" class="btn-primary">Отправить</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <script src="script.js"></script>
+</body>
+</html>
